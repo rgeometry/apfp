@@ -95,15 +95,41 @@ pub fn cmp_dist(origin: &Coord, p: &Coord, q: &Coord) -> Ordering {
     }
 }
 
-/// Compute whether point d lies inside the circumcircle of triangle abc.
+/// Fast exact incircle for small coordinates, returns a sign or none if inputs are too big
 ///
-/// Returns CounterClockwise if inside, Clockwise if outside, CoLinear if on the circle.
-///
-/// Note: This assumes the triangle abc is counter-clockwise. If clockwise,
-/// the results are reversed.
+/// Only runs if input coordinate distances are less than 2^30 then squared distances
+/// are less than 2^61, so the products in the cross product are less than 2^122 and
+/// their sum is less than 2^124 and cannot overflow 2^127.
 #[inline]
-pub fn incircle(a: &Coord, b: &Coord, c: &Coord, d: &Coord) -> Orientation {
-    let sign = int_signum!(
+fn incircle_small(a: &Coord, b: &Coord, c: &Coord, d: &Coord) -> Option<i32> {
+    const LIMIT: u64 = 1 << 30;
+    // makes sure p - q fits in i64, and then check to see if the difference
+    // is smaller than limit, otherwise returns none
+    let diff = |p: i64, q: i64| {
+        p.checked_sub(q)
+            .filter(|v| v.unsigned_abs() < LIMIT)
+            .map(i128::from)
+    };
+
+    let (adx, ady) = (diff(a.x, d.x)?, diff(a.y, d.y)?);
+    let (bdx, bdy) = (diff(b.x, d.x)?, diff(b.y, d.y)?);
+    let (cdx, cdy) = (diff(c.x, d.x)?, diff(c.y, d.y)?);
+
+    // squared distances from d
+    let ad2 = adx * adx + ady * ady;
+    let bd2 = bdx * bdx + bdy * bdy;
+    let cd2 = cdx * cdx + cdy * cdy;
+
+    let det = ad2 * (bdx * cdy - cdx * bdy)
+        + bd2 * (cdx * ady - adx * cdy)
+        + cd2 * (adx * bdy - bdx * ady);
+    Some(det.signum() as i32)
+}
+
+/// Compute whether point d lies inside the circumcircle of triangle abc exactly.
+#[inline]
+fn incircle_exact(a: &Coord, b: &Coord, c: &Coord, d: &Coord) -> i32 {
+    int_signum!(
         (a.x - d.x)
             * ((b.y - d.y) * (square(c.x - d.x) + square(c.y - d.y))
                 - (c.y - d.y) * (square(b.x - d.x) + square(b.y - d.y)))
@@ -112,7 +138,18 @@ pub fn incircle(a: &Coord, b: &Coord, c: &Coord, d: &Coord) -> Orientation {
                     - (b.x - d.x) * (square(c.x - d.x) + square(c.y - d.y)))
             + (square(a.x - d.x) + square(a.y - d.y))
                 * ((b.x - d.x) * (c.y - d.y) - (c.x - d.x) * (b.y - d.y))
-    );
+    )
+}
+
+/// Compute whether point d lies inside the circumcircle of triangle abc.
+///
+/// Returns CounterClockwise if inside, Clockwise if outside, CoLinear if on the circle.
+///
+/// Note: This assumes the triangle abc is counter-clockwise. If clockwise,
+/// the results are reversed.
+#[inline]
+pub fn incircle(a: &Coord, b: &Coord, c: &Coord, d: &Coord) -> Orientation {
+    let sign = incircle_small(a, b, c, d).unwrap_or_else(|| incircle_exact(a, b, c, d));
 
     match sign {
         1 => Orientation::CounterClockwise,
@@ -219,5 +256,47 @@ mod tests {
         let c = Coord::new(0, 10);
         let d = Coord::new(10, 10);
         assert_eq!(incircle(&a, &b, &c, &d), Orientation::CoLinear);
+    }
+
+    #[test]
+    fn incircle_large_values() {
+        // too far apart for the i128 shortcut, so this takes the exact path
+        let big = i64::MAX / 4;
+        let a = Coord::new(0, 0);
+        let b = Coord::new(big, 0);
+        let c = Coord::new(0, big);
+        let d = Coord::new(1, 1);
+        assert_eq!(incircle(&a, &b, &c, &d), Orientation::CounterClockwise);
+    }
+
+    #[test]
+    fn incircle_min_value() {
+        let a = Coord::new(i64::MIN, 0);
+        let b = Coord::new(0, -1);
+        let c = Coord::new(1, 0);
+        let d = Coord::new(0, 0);
+        assert!(incircle_small(&a, &b, &c, &d).is_none());
+    }
+
+    #[test]
+    fn incircle_small_sub_overflow() {
+        // a.x - d.x overflows i64, plain subtraction would wrap to -1.
+        let a = Coord::new(i64::MAX, 0);
+        let b = Coord::new(i64::MIN + 1, 0);
+        let c = Coord::new(i64::MIN, 1);
+        let d = Coord::new(i64::MIN, 0);
+        assert_eq!(incircle_small(&a, &b, &c, &d), None);
+    }
+
+    quickcheck::quickcheck! {
+        fn incircle_small_matches_exact(
+            a: (i32, i32),
+            b: (i32, i32),
+            c: (i32, i32),
+            d: (i32, i32)
+        ) -> bool {
+            let [a, b, c, d] = [a, b, c, d].map(|(x, y)| Coord::new((x >> 2) as i64, (y >> 2) as i64));
+            incircle_small(&a, &b, &c, &d) == Some(incircle_exact(&a, &b, &c, &d))
+        }
     }
 }

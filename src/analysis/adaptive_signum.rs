@@ -1401,17 +1401,25 @@ macro_rules! apfp_signum {
         } else if _apfp_value < -_apfp_err {
             -1
         } else {
-            let _apfp_dd_value = $crate::_apfp_dd_expr!($($tokens)+);
-            if let Some(sign) = _apfp::dd_signum(_apfp_dd_value) {
-                sign
-            } else {
-                let expr: ExprType = $crate::_apfp_ast_expr!($($tokens)+);
-                let mut buffer = core::mem::MaybeUninit::<
-                    [f64; <ExprType as _apfp::Signum>::STACK_LEN],
-                >::uninit();
-                let buffer = unsafe { &mut *buffer.as_mut_ptr() };
-                _apfp::signum_exact(expr, buffer)
+            // The exact stage needs a big stack buffer so keep it in its own
+            #[cold]
+            #[inline(never)]
+            fn _apfp_slow<F: FnOnce() -> i32>(f: F) -> i32 {
+                f()
             }
+            _apfp_slow(|| {
+                let _apfp_dd_value = $crate::_apfp_dd_expr!($($tokens)+);
+                if let Some(sign) = _apfp::dd_signum(_apfp_dd_value) {
+                    sign
+                } else {
+                    let expr: ExprType = $crate::_apfp_ast_expr!($($tokens)+);
+                    let mut buffer = core::mem::MaybeUninit::<
+                        [f64; <ExprType as _apfp::Signum>::STACK_LEN],
+                    >::uninit();
+                    let buffer = unsafe { &mut *buffer.as_mut_ptr() };
+                    _apfp::signum_exact(expr, buffer)
+                }
+            })
         }
     }};
 }

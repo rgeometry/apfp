@@ -26,13 +26,33 @@ impl From<(i64, i64)> for Coord {
     }
 }
 
+/// Exact orient2d in i128, returns none if the difference overflows i64.
+///
+/// If p - q fits in i64 then it is at most 2^63 - 1 and as small as -2^63.
+/// Multiplying two differences is at most 2^126 or as small as -2^126 + 2^63.
+/// Subtracting one product from the other is then at most 2^127 - 2^63
+/// and as small as -2^127 + 2^63, which fits in i128 (-2^127 to 2^127 - 1).
+#[inline]
+fn orient2d_small(a: &Coord, b: &Coord, c: &Coord) -> Option<i32> {
+    // p - q needs to fit in i64, if it does change to i128
+    let diff = |p: i64, q: i64| p.checked_sub(q).map(i128::from);
+    let det = diff(a.x, c.x)? * diff(b.y, c.y)? - diff(a.y, c.y)? * diff(b.x, c.x)?;
+    Some(det.signum() as i32)
+}
+
+/// Compute orientation of point c relative to line ab exactly.
+#[inline]
+fn orient2d_exact(a: &Coord, b: &Coord, c: &Coord) -> i32 {
+    int_signum!((a.x - c.x) * (b.y - c.y) - (a.y - c.y) * (b.x - c.x))
+}
+
 /// Compute orientation of point c relative to line ab.
 ///
 /// Returns CounterClockwise if c is to the left of ab,
 /// Clockwise if to the right, CoLinear if collinear.
 #[inline]
 pub fn orient2d(a: &Coord, b: &Coord, c: &Coord) -> Orientation {
-    let sign = int_signum!((a.x - c.x) * (b.y - c.y) - (a.y - c.y) * (b.x - c.x));
+    let sign = orient2d_small(a, b, c).unwrap_or_else(|| orient2d_exact(a, b, c));
     match sign {
         1 => Orientation::CounterClockwise,
         -1 => Orientation::Clockwise,
@@ -297,6 +317,39 @@ mod tests {
         ) -> bool {
             let [a, b, c, d] = [a, b, c, d].map(|(x, y)| Coord::new((x >> 2) as i64, (y >> 2) as i64));
             incircle_small(&a, &b, &c, &d) == Some(incircle_exact(&a, &b, &c, &d))
+        }
+    }
+
+    #[test]
+    fn orient2d_small_largest_values() {
+        // a.x - c.x and b.y - c.y are both i64::MIN, so their product is 2^126,
+        // and the other product is i64::MAX * i64::MIN: the biggest det possible
+        // that fits in orient2d_small
+        let c = Coord::new(0, 0);
+        let a = Coord::new(i64::MIN, i64::MAX);
+        let b = Coord::new(i64::MIN, i64::MIN);
+        assert_eq!(orient2d_small(&a, &b, &c), Some(orient2d_exact(&a, &b, &c)));
+        assert_eq!(orient2d_small(&a, &b, &c), Some(1));
+    }
+
+    #[test]
+    fn orient2d_small_sub_overflow() {
+        // a.x - c.x overflows i64, so the fast path should return none
+        let a = Coord::new(i64::MAX, 0);
+        let b = Coord::new(0, 1);
+        let c = Coord::new(-1, 0);
+        assert_eq!(orient2d_small(&a, &b, &c), None);
+        assert_eq!(orient2d(&a, &b, &c), Orientation::CounterClockwise);
+    }
+
+    quickcheck::quickcheck! {
+        // Fast and exact should always be the same
+        fn orient2d_small_matches_exact(a: (i64, i64), b: (i64, i64), c: (i64, i64)) -> bool {
+            let [a, b, c] = [a, b, c].map(|(x, y)| Coord::new(x, y));
+            match orient2d_small(&a, &b, &c) {
+                Some(sign) => sign == orient2d_exact(&a, &b, &c),
+                None => true,
+            }
         }
     }
 }

@@ -5,6 +5,15 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Changed
+
+- Move the double-double and exact stages of `apfp_signum!` out of the fast path, speeding up f64 predicates ([#28](https://github.com/rgeometry/apfp/pull/28))
+- Add an exact i128 fast path for i64 `incircle` when coordinate differences are below 2^30 ([#29](https://github.com/rgeometry/apfp/pull/29))
+- Add an exact i128 fast path for i64 `orient2d` ([#30](https://github.com/rgeometry/apfp/pull/30))
+- Compute i32 `orient2d` exactly in i128, and add an exact fast path for i32 `incircle` when coordinate differences are below 2^30 ([#31](https://github.com/rgeometry/apfp/pull/31))
+
 ## [0.1.1] - 2026-01-04
 
 ### Fixed

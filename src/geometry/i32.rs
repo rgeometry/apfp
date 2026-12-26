@@ -354,7 +354,7 @@ mod tests {
 
     #[test]
     fn incircle_largest_values() {
-        // too big for the fast path, so this checks the fallback
+        // too big for the fast path
         let a = Coord::new(i32::MIN, i32::MIN);
         let b = Coord::new(i32::MAX, i32::MIN);
         let c = Coord::new(i32::MAX, i32::MAX);

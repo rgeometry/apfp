@@ -102,15 +102,46 @@ pub fn cmp_dist(origin: &Coord, p: &Coord, q: &Coord) -> Ordering {
     }
 }
 
-/// Compute whether point d lies inside the circumcircle of triangle abc.
+/// Fast exact incircle, returns none if a difference is 2^30 or more.
 ///
-/// Returns CounterClockwise if inside, Clockwise if outside, CoLinear if on the circle.
-///
-/// Note: This assumes the triangle abc is counter-clockwise. If clockwise,
-/// the results are reversed.
+/// Each difference is less than 2^30, so a product of two differences is less
+/// than 2^60. Adding or subtracting two products is less than 2^61, which fits
+/// in i64. Each of the three terms multiplies two of those, so it is less than
+/// 2^122, and the sum of three is less than 2^124, which fits in i128.
 #[inline]
-pub fn incircle(a: &Coord, b: &Coord, c: &Coord, d: &Coord) -> Orientation {
-    let sign = int_signum!(
+fn incircle_small(a: &Coord, b: &Coord, c: &Coord, d: &Coord) -> Option<i32> {
+    const LIMIT: u64 = 1 << 30;
+    // i32 - i32 always fits in i64, then check the difference is under the limit
+    let diff = |p: i32, q: i32| {
+        let v = i64::from(p) - i64::from(q);
+        (v.unsigned_abs() < LIMIT).then_some(v)
+    };
+
+    let (adx, ady) = (diff(a.x, d.x)?, diff(a.y, d.y)?);
+    let (bdx, bdy) = (diff(b.x, d.x)?, diff(b.y, d.y)?);
+    let (cdx, cdy) = (diff(c.x, d.x)?, diff(c.y, d.y)?);
+
+    // squared distances from d, in i64
+    let ad2 = adx * adx + ady * ady;
+    let bd2 = bdx * bdx + bdy * bdy;
+    let cd2 = cdx * cdx + cdy * cdy;
+
+    // 2x2 determinants, in i64
+    let bc = bdx * cdy - cdx * bdy;
+    let ca = cdx * ady - adx * cdy;
+    let ab = adx * bdy - bdx * ady;
+
+    // only the last multiplications need i128
+    let det = i128::from(ad2) * i128::from(bc)
+        + i128::from(bd2) * i128::from(ca)
+        + i128::from(cd2) * i128::from(ab);
+    Some(det.signum() as i32)
+}
+
+/// Compute whether point d lies inside the circumcircle of triangle abc exactly.
+#[inline]
+fn incircle_exact(a: &Coord, b: &Coord, c: &Coord, d: &Coord) -> i32 {
+    int_signum!(
         (a.x - d.x)
             * ((b.y - d.y) * (square(c.x - d.x) + square(c.y - d.y))
                 - (c.y - d.y) * (square(b.x - d.x) + square(b.y - d.y)))
@@ -119,7 +150,18 @@ pub fn incircle(a: &Coord, b: &Coord, c: &Coord, d: &Coord) -> Orientation {
                     - (b.x - d.x) * (square(c.x - d.x) + square(c.y - d.y)))
             + (square(a.x - d.x) + square(a.y - d.y))
                 * ((b.x - d.x) * (c.y - d.y) - (c.x - d.x) * (b.y - d.y))
-    );
+    )
+}
+
+/// Compute whether point d lies inside the circumcircle of triangle abc.
+///
+/// Returns CounterClockwise if inside, Clockwise if outside, CoLinear if on the circle.
+///
+/// Note: This assumes the triangle abc is counter-clockwise. If clockwise,
+/// the results are reversed.
+#[inline]
+pub fn incircle(a: &Coord, b: &Coord, c: &Coord, d: &Coord) -> Orientation {
+    let sign = incircle_small(a, b, c, d).unwrap_or_else(|| incircle_exact(a, b, c, d));
 
     match sign {
         1 => Orientation::CounterClockwise,
@@ -294,6 +336,45 @@ mod tests {
                 _ => Orientation::CoLinear,
             };
             orient2d(&a, &b, &c) == expected
+        }
+    }
+
+    #[test]
+    fn incircle_small_limit() {
+        // differences from d of 2^30 - 1 use the fast path, 2^30 does not
+        let a = Coord::new(-1, -1);
+        let b = Coord::new((1 << 30) - 1, 0);
+        let c = Coord::new(0, (1 << 30) - 1);
+        let d = Coord::new(0, 0);
+        assert_eq!(incircle_small(&a, &b, &c, &d), Some(1));
+        let b = Coord::new(1 << 30, 0);
+        assert_eq!(incircle_small(&a, &b, &c, &d), None);
+        assert_eq!(incircle(&a, &b, &c, &d), Orientation::CounterClockwise);
+    }
+
+    #[test]
+    fn incircle_largest_values() {
+        // too big for the fast path, so this checks the fallback
+        let a = Coord::new(i32::MIN, i32::MIN);
+        let b = Coord::new(i32::MAX, i32::MIN);
+        let c = Coord::new(i32::MAX, i32::MAX);
+        let d = Coord::new(i32::MIN, i32::MAX);
+        assert_eq!(incircle_small(&a, &b, &c, &d), None);
+        assert_eq!(incircle(&a, &b, &c, &d), Orientation::CoLinear);
+        let d = Coord::new(0, 0);
+        assert_eq!(incircle(&a, &b, &c, &d), Orientation::CounterClockwise);
+    }
+
+    quickcheck::quickcheck! {
+        // Fast and exact should always be the same, >> 2 keeps differences under 2^30
+        fn incircle_small_matches_exact(
+            a: (i32, i32),
+            b: (i32, i32),
+            c: (i32, i32),
+            d: (i32, i32)
+        ) -> bool {
+            let [a, b, c, d] = [a, b, c, d].map(|(x, y)| Coord::new(x >> 2, y >> 2));
+            incircle_small(&a, &b, &c, &d) == Some(incircle_exact(&a, &b, &c, &d))
         }
     }
 }

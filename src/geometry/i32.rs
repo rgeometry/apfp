@@ -30,10 +30,17 @@ impl From<(i32, i32)> for Coord {
 ///
 /// Returns CounterClockwise if c is to the left of ab,
 /// Clockwise if to the right, CoLinear if collinear.
+///
+/// Computed exactly in i128. Each coordinate is an i32, from -2^31 to 2^31 - 1,
+/// so a difference p - q is at most 2^31 - 1 - (-2^31) = 2^32 - 1 and as small
+/// as -(2^32 - 1), which fits in i64. Multiplying two differences is less than
+/// 2^64 in size, and subtracting one product from the other is less than 2^65,
+/// which fits in i128.
 #[inline]
 pub fn orient2d(a: &Coord, b: &Coord, c: &Coord) -> Orientation {
-    let sign = int_signum!((a.x - c.x) * (b.y - c.y) - (a.y - c.y) * (b.x - c.x));
-    match sign {
+    let diff = |p: i32, q: i32| i128::from(i64::from(p) - i64::from(q));
+    let det = diff(a.x, c.x) * diff(b.y, c.y) - diff(a.y, c.y) * diff(b.x, c.x);
+    match det.signum() {
         1 => Orientation::CounterClockwise,
         -1 => Orientation::Clockwise,
         0 => Orientation::CoLinear,
@@ -249,5 +256,44 @@ mod tests {
         let c = Coord::new(0, 10);
         let d = Coord::new(10, 10);
         assert_eq!(incircle(&a, &b, &c, &d), Orientation::CoLinear);
+    }
+
+    #[test]
+    fn orient2d_largest_values() {
+        let a = Coord::new(i32::MIN, i32::MAX);
+        let b = Coord::new(i32::MAX, i32::MIN);
+        let c = Coord::new(i32::MAX, i32::MAX);
+        assert_eq!(orient2d(&a, &b, &c), Orientation::CounterClockwise);
+        assert_eq!(orient2d(&b, &a, &c), Orientation::Clockwise);
+    }
+
+    #[test]
+    fn orient2d_sub_overflow() {
+        // a.x - c.x = MIN - MAX overflows i32
+        let a = Coord::new(i32::MIN, i32::MAX);
+        let b = Coord::new(i32::MAX, 0);
+        let c = Coord::new(i32::MAX, i32::MAX);
+        assert_eq!(orient2d(&a, &b, &c), Orientation::CounterClockwise);
+    }
+
+    #[test]
+    fn orient2d_collinear_extremes() {
+        let a = Coord::new(i32::MIN, i32::MIN);
+        let b = Coord::new(0, 0);
+        let c = Coord::new(i32::MAX, i32::MAX);
+        assert_eq!(orient2d(&a, &b, &c), Orientation::CoLinear);
+    }
+
+    quickcheck::quickcheck! {
+        // i128 and BigInt should always be the same
+        fn orient2d_matches_bigint(a: (i32, i32), b: (i32, i32), c: (i32, i32)) -> bool {
+            let [a, b, c] = [a, b, c].map(|(x, y)| Coord::new(x, y));
+            let expected = match int_signum!((a.x - c.x) * (b.y - c.y) - (a.y - c.y) * (b.x - c.x)) {
+                1 => Orientation::CounterClockwise,
+                -1 => Orientation::Clockwise,
+                _ => Orientation::CoLinear,
+            };
+            orient2d(&a, &b, &c) == expected
+        }
     }
 }

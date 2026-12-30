@@ -6,6 +6,8 @@
 //! - apfp i32/i64 orient2d (exact, no overflow)
 //! - BigInt (exact but slow baseline)
 
+use apfp::geometry::i8 as i8_types;
+use apfp::geometry::i16 as i16_types;
 use apfp::geometry::i32 as i32_types;
 use apfp::geometry::i64 as i64_types;
 use apfp::int_signum;
@@ -16,6 +18,40 @@ use std::hint::black_box;
 
 const LCG_A: u64 = 6364136223846793005;
 const LCG_C: u64 = 1;
+
+/// Simple i8 orient2d, never overflows for i8 inputs.
+fn orient2d_naive_i8(ax: i8, ay: i8, bx: i8, by: i8, cx: i8, cy: i8) -> i32 {
+    let adx = ax as i64 - cx as i64;
+    let ady = ay as i64 - cy as i64;
+    let bdx = bx as i64 - cx as i64;
+    let bdy = by as i64 - cy as i64;
+
+    let det = adx * bdy - ady * bdx;
+    if det > 0 {
+        1
+    } else if det < 0 {
+        -1
+    } else {
+        0
+    }
+}
+
+/// Simple i16 orient2d, never overflows for i16 inputs.
+fn orient2d_naive_i16(ax: i16, ay: i16, bx: i16, by: i16, cx: i16, cy: i16) -> i32 {
+    let adx = ax as i64 - cx as i64;
+    let ady = ay as i64 - cy as i64;
+    let bdx = bx as i64 - cx as i64;
+    let bdy = by as i64 - cy as i64;
+
+    let det = adx * bdy - ady * bdx;
+    if det > 0 {
+        1
+    } else if det < 0 {
+        -1
+    } else {
+        0
+    }
+}
 
 /// Simple i32 orient2d - may overflow for large inputs.
 fn orient2d_naive_i32(ax: i32, ay: i32, bx: i32, by: i32, cx: i32, cy: i32) -> i32 {
@@ -77,6 +113,50 @@ fn orient2d_handwritten_i64(ax: i64, ay: i64, bx: i64, by: i64, cx: i64, cy: i64
     }
 }
 
+/// Exact orient2d using BigInt for i8 inputs.
+fn orient2d_bigint_i8(ax: i8, ay: i8, bx: i8, by: i8, cx: i8, cy: i8) -> i32 {
+    let ax = BigInt::from(ax);
+    let ay = BigInt::from(ay);
+    let bx = BigInt::from(bx);
+    let by = BigInt::from(by);
+    let cx = BigInt::from(cx);
+    let cy = BigInt::from(cy);
+
+    let adx = &ax - &cx;
+    let ady = &ay - &cy;
+    let bdx = &bx - &cx;
+    let bdy = &by - &cy;
+
+    let det = &adx * &bdy - &ady * &bdx;
+    match det.sign() {
+        Sign::Plus => 1,
+        Sign::Minus => -1,
+        Sign::NoSign => 0,
+    }
+}
+
+/// Exact orient2d using BigInt for i16 inputs.
+fn orient2d_bigint_i16(ax: i16, ay: i16, bx: i16, by: i16, cx: i16, cy: i16) -> i32 {
+    let ax = BigInt::from(ax);
+    let ay = BigInt::from(ay);
+    let bx = BigInt::from(bx);
+    let by = BigInt::from(by);
+    let cx = BigInt::from(cx);
+    let cy = BigInt::from(cy);
+
+    let adx = &ax - &cx;
+    let ady = &ay - &cy;
+    let bdx = &bx - &cx;
+    let bdy = &by - &cy;
+
+    let det = &adx * &bdy - &ady * &bdx;
+    match det.sign() {
+        Sign::Plus => 1,
+        Sign::Minus => -1,
+        Sign::NoSign => 0,
+    }
+}
+
 /// Exact orient2d using BigInt (slow).
 fn orient2d_bigint_i32(ax: i32, ay: i32, bx: i32, by: i32, cx: i32, cy: i32) -> i32 {
     let ax = BigInt::from(ax);
@@ -125,6 +205,34 @@ fn bench_orient2d_int(c: &mut Criterion) {
     let mut group = c.benchmark_group("orient2d_int");
     let batch_size = BatchSize::SmallInput;
 
+    // Setup function for random i8 points
+    let make_i8_setup = || {
+        let mut state = 0x1234_5678_9abc_def0u64;
+        move || {
+            let ax = lcg_i8(&mut state);
+            let ay = lcg_i8(&mut state);
+            let bx = lcg_i8(&mut state);
+            let by = lcg_i8(&mut state);
+            let cx = lcg_i8(&mut state);
+            let cy = lcg_i8(&mut state);
+            (ax, ay, bx, by, cx, cy)
+        }
+    };
+
+    // Setup function for random i16 points
+    let make_i16_setup = || {
+        let mut state = 0x1234_5678_9abc_def0u64;
+        move || {
+            let ax = lcg_i16(&mut state);
+            let ay = lcg_i16(&mut state);
+            let bx = lcg_i16(&mut state);
+            let by = lcg_i16(&mut state);
+            let cx = lcg_i16(&mut state);
+            let cy = lcg_i16(&mut state);
+            (ax, ay, bx, by, cx, cy)
+        }
+    };
+
     // Setup function for random i32 coordinates
     let make_i32_setup = || {
         let mut state = 0x1234_5678_9abc_def0u64;
@@ -153,11 +261,117 @@ fn bench_orient2d_int(c: &mut Criterion) {
         }
     };
 
+    // Naive i8 (uses i64 internally)
+    group.bench_function("naive_i8", |bencher| {
+        bencher.iter_batched(
+            make_i8_setup(),
+            |(ax, ay, bx, by, cx, cy)| black_box(orient2d_naive_i8(ax, ay, bx, by, cx, cy)),
+            batch_size,
+        )
+    });
+
+    // Naive i16 (uses i64 internally)
+    group.bench_function("naive_i16", |bencher| {
+        bencher.iter_batched(
+            make_i16_setup(),
+            |(ax, ay, bx, by, cx, cy)| black_box(orient2d_naive_i16(ax, ay, bx, by, cx, cy)),
+            batch_size,
+        )
+    });
+
     // Naive i32 (uses i64 internally, may overflow for extreme inputs)
     group.bench_function("naive_i32", |bencher| {
         bencher.iter_batched(
             make_i32_setup(),
             |(ax, ay, bx, by, cx, cy)| black_box(orient2d_naive_i32(ax, ay, bx, by, cx, cy)),
+            batch_size,
+        )
+    });
+
+    // apfp i8 (uses int_signum! macro)
+    group.bench_function("apfp_i8", |bencher| {
+        bencher.iter_batched(
+            || {
+                let mut state = 0x1234_5678_9abc_def0u64;
+                let ax = lcg_i8(&mut state);
+                let ay = lcg_i8(&mut state);
+                let bx = lcg_i8(&mut state);
+                let by = lcg_i8(&mut state);
+                let cx = lcg_i8(&mut state);
+                let cy = lcg_i8(&mut state);
+                (ax, ay, bx, by, cx, cy)
+            },
+            |(ax, ay, bx, by, cx, cy)| {
+                black_box(int_signum!((ax - cx) * (by - cy) - (ay - cy) * (bx - cx)))
+            },
+            batch_size,
+        )
+    });
+
+    // apfp i8 with Coord (struct-based API)
+    group.bench_function("apfp_i8_coord", |bencher| {
+        bencher.iter_batched(
+            || {
+                let mut state = 0x1234_5678_9abc_def0u64;
+                let a = i8_types::Coord::new(lcg_i8(&mut state), lcg_i8(&mut state));
+                let b = i8_types::Coord::new(lcg_i8(&mut state), lcg_i8(&mut state));
+                let c = i8_types::Coord::new(lcg_i8(&mut state), lcg_i8(&mut state));
+                (a, b, c)
+            },
+            |(a, b, c)| black_box(i8_types::orient2d(&a, &b, &c)),
+            batch_size,
+        )
+    });
+
+    // BigInt i8 (exact but slow)
+    group.bench_function("bigint_i8", |bencher| {
+        bencher.iter_batched(
+            make_i8_setup(),
+            |(ax, ay, bx, by, cx, cy)| black_box(orient2d_bigint_i8(ax, ay, bx, by, cx, cy)),
+            batch_size,
+        )
+    });
+
+    // apfp i16 (uses int_signum! macro)
+    group.bench_function("apfp_i16", |bencher| {
+        bencher.iter_batched(
+            || {
+                let mut state = 0x1234_5678_9abc_def0u64;
+                let ax = lcg_i16(&mut state);
+                let ay = lcg_i16(&mut state);
+                let bx = lcg_i16(&mut state);
+                let by = lcg_i16(&mut state);
+                let cx = lcg_i16(&mut state);
+                let cy = lcg_i16(&mut state);
+                (ax, ay, bx, by, cx, cy)
+            },
+            |(ax, ay, bx, by, cx, cy)| {
+                black_box(int_signum!((ax - cx) * (by - cy) - (ay - cy) * (bx - cx)))
+            },
+            batch_size,
+        )
+    });
+
+    // apfp i16 with Coord (struct-based API)
+    group.bench_function("apfp_i16_coord", |bencher| {
+        bencher.iter_batched(
+            || {
+                let mut state = 0x1234_5678_9abc_def0u64;
+                let a = i16_types::Coord::new(lcg_i16(&mut state), lcg_i16(&mut state));
+                let b = i16_types::Coord::new(lcg_i16(&mut state), lcg_i16(&mut state));
+                let c = i16_types::Coord::new(lcg_i16(&mut state), lcg_i16(&mut state));
+                (a, b, c)
+            },
+            |(a, b, c)| black_box(i16_types::orient2d(&a, &b, &c)),
+            batch_size,
+        )
+    });
+
+    // BigInt i16 (exact but slow)
+    group.bench_function("bigint_i16", |bencher| {
+        bencher.iter_batched(
+            make_i16_setup(),
+            |(ax, ay, bx, by, cx, cy)| black_box(orient2d_bigint_i16(ax, ay, bx, by, cx, cy)),
             batch_size,
         )
     });
@@ -273,6 +487,16 @@ fn bench_orient2d_int(c: &mut Criterion) {
 
 criterion_group!(benches, bench_orient2d_int);
 criterion_main!(benches);
+
+fn lcg_i8(state: &mut u64) -> i8 {
+    *state = state.wrapping_mul(LCG_A).wrapping_add(LCG_C);
+    (*state >> 56) as i8
+}
+
+fn lcg_i16(state: &mut u64) -> i16 {
+    *state = state.wrapping_mul(LCG_A).wrapping_add(LCG_C);
+    (*state >> 48) as i16
+}
 
 fn lcg_i32(state: &mut u64) -> i32 {
     *state = state.wrapping_mul(LCG_A).wrapping_add(LCG_C);

@@ -32,7 +32,10 @@ impl From<(i16, i16)> for Coord {
 /// Clockwise if to the right, CoLinear if collinear.
 #[inline]
 pub fn orient2d(a: &Coord, b: &Coord, c: &Coord) -> Orientation {
-    let sign = int_signum!((a.x - c.x) * (b.y - c.y) - (a.y - c.y) * (b.x - c.x));
+    // a difference is less than 2^16, so the result is less than 2^33
+    let diff = |p: i16, q: i16| i64::from(p) - i64::from(q);
+    let det = diff(a.x, c.x) * diff(b.y, c.y) - diff(a.y, c.y) * diff(b.x, c.x);
+    let sign = det.signum() as i32;
     match sign {
         1 => Orientation::CounterClockwise,
         -1 => Orientation::Clockwise,
@@ -103,16 +106,18 @@ pub fn cmp_dist(origin: &Coord, p: &Coord, q: &Coord) -> Ordering {
 /// the results are reversed.
 #[inline]
 pub fn incircle(a: &Coord, b: &Coord, c: &Coord, d: &Coord) -> Orientation {
-    let sign = int_signum!(
-        (a.x - d.x)
-            * ((b.y - d.y) * (square(c.x - d.x) + square(c.y - d.y))
-                - (c.y - d.y) * (square(b.x - d.x) + square(b.y - d.y)))
-            + (a.y - d.y)
-                * ((c.x - d.x) * (square(b.x - d.x) + square(b.y - d.y))
-                    - (b.x - d.x) * (square(c.x - d.x) + square(c.y - d.y)))
-            + (square(a.x - d.x) + square(a.y - d.y))
-                * ((b.x - d.x) * (c.y - d.y) - (c.x - d.x) * (b.y - d.y))
-    );
+    // each difference is less than 2^16, so the result is less than 2^68
+    let diff = |p: i16, q: i16| i128::from(p) - i128::from(q);
+    let square = |v: i128| v * v;
+
+    let (adx, ady) = (diff(a.x, d.x), diff(a.y, d.y));
+    let (bdx, bdy) = (diff(b.x, d.x), diff(b.y, d.y));
+    let (cdx, cdy) = (diff(c.x, d.x), diff(c.y, d.y));
+
+    let det = adx * (bdy * (square(cdx) + square(cdy)) - cdy * (square(bdx) + square(bdy)))
+        + ady * (cdx * (square(bdx) + square(bdy)) - bdx * (square(cdx) + square(cdy)))
+        + (square(adx) + square(ady)) * (bdx * cdy - cdx * bdy);
+    let sign = det.signum() as i32;
 
     match sign {
         1 => Orientation::CounterClockwise,
@@ -191,5 +196,21 @@ mod tests {
         let c = Coord::new(0, 100);
         let d = Coord::new(100, 100);
         assert_eq!(incircle(&a, &b, &c, &d), Orientation::CoLinear);
+    }
+
+    #[test]
+    fn extreme_values() {
+        // Really big values
+        let (min, max) = (i16::MIN, i16::MAX);
+        let a = Coord::new(min, min);
+        let b = Coord::new(max, min);
+        let c = Coord::new(max, max);
+        let d = Coord::new(min, max);
+        assert_eq!(orient2d(&a, &b, &c), Orientation::CounterClockwise);
+        assert_eq!(incircle(&a, &b, &c, &d), Orientation::CoLinear);
+        assert_eq!(
+            incircle(&a, &b, &c, &Coord::new(0, 0)),
+            Orientation::CounterClockwise
+        );
     }
 }

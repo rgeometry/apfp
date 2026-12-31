@@ -57,7 +57,11 @@ pub fn orient2d(a: &Coord, b: &Coord, c: &Coord) -> Orientation {
 /// Clockwise if to the right, CoLinear if collinear.
 #[inline]
 pub fn orient2d_vec(a: &Coord, v: &Coord, p: &Coord) -> Orientation {
-    let sign = int_signum!((a.x - p.x) * v.y - (a.y - p.y) * v.x);
+    // |a - p| < 2^32 and |v| <= 2^31, so |det| < 2^64 fits in i128
+    let diff = |p: i32, q: i32| i128::from(p) - i128::from(q);
+    let det = diff(a.x, p.x) * i128::from(v.y) - diff(a.y, p.y) * i128::from(v.x);
+    let sign = det.signum() as i32;
+
     match sign {
         1 => Orientation::CounterClockwise,
         -1 => Orientation::Clockwise,
@@ -76,7 +80,11 @@ pub fn orient2d_vec(a: &Coord, v: &Coord, p: &Coord) -> Orientation {
 /// Clockwise if on the side the normal points to, CoLinear if on the line.
 #[inline]
 pub fn orient2d_normal(a: &Coord, n: &Coord, p: &Coord) -> Orientation {
-    let sign = int_signum!((a.x - p.x) * n.x + (a.y - p.y) * n.y);
+    // |a - p| < 2^32 and |n| <= 2^31, so |det| < 2^64 fits in i128
+    let diff = |p: i32, q: i32| i128::from(p) - i128::from(q);
+    let det = diff(a.x, p.x) * i128::from(n.x) + diff(a.y, p.y) * i128::from(n.y);
+    let sign = det.signum() as i32;
+
     match sign {
         1 => Orientation::CounterClockwise,
         -1 => Orientation::Clockwise,
@@ -90,10 +98,14 @@ pub fn orient2d_normal(a: &Coord, n: &Coord, p: &Coord) -> Orientation {
 /// Returns Greater if dist(origin,p) > dist(origin,q), etc.
 #[inline]
 pub fn cmp_dist(origin: &Coord, p: &Coord, q: &Coord) -> Ordering {
-    let sign = int_signum!(
-        (square(p.x - origin.x) + square(p.y - origin.y))
-            - (square(q.x - origin.x) + square(q.y - origin.y))
-    );
+    // each difference is less than 2^32 in magnitude, so squaring is less than 2^65, all fits in i128
+    let diff = |p: i32, q: i32| i128::from(p) - i128::from(q);
+    let square = |v: i128| v * v;
+
+    let det = (square(diff(p.x, origin.x)) + square(diff(p.y, origin.y)))
+        - (square(diff(q.x, origin.x)) + square(diff(q.y, origin.y)));
+    let sign = det.signum() as i32;
+
     match sign {
         1 => Ordering::Greater,
         -1 => Ordering::Less,
@@ -376,5 +388,20 @@ mod tests {
             let [a, b, c, d] = [a, b, c, d].map(|(x, y)| Coord::new(x >> 2, y >> 2));
             incircle_small(&a, &b, &c, &d) == Some(incircle_exact(&a, &b, &c, &d))
         }
+    }
+
+    #[test]
+    fn extreme_values_vec_normal_dist() {
+        let (min, max) = (i32::MIN, i32::MAX);
+        let a = Coord::new(min, min);
+        let p = Coord::new(max, max);
+        let v = Coord::new(max, min);
+        let n = Coord::new(min, min);
+        assert_eq!(orient2d_vec(&a, &v, &p), Orientation::CounterClockwise);
+        assert_eq!(orient2d_normal(&a, &n, &p), Orientation::CounterClockwise);
+        assert_eq!(
+            cmp_dist(&a, &p, &Coord::new(max, max - 1)),
+            Ordering::Greater
+        );
     }
 }

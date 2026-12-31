@@ -112,6 +112,20 @@ pub fn dd_signum(value: Dd) -> Option<i32> {
     }
 }
 
+/// Sign of a double-double value, or `None` if it is within `errbound` of zero.
+#[doc(hidden)]
+#[inline(always)]
+pub fn dd_signum_bounded(value: Dd, errbound: f64) -> Option<i32> {
+    let bound = value.lo.abs() + errbound;
+    if value.hi > bound {
+        Some(1)
+    } else if value.hi < -bound {
+        Some(-1)
+    } else {
+        None
+    }
+}
+
 #[doc(hidden)]
 pub struct Negate<T>(pub T);
 #[doc(hidden)]
@@ -441,14 +455,6 @@ impl<A: Signum, B: Signum> Signum for Diff<A, B> {
         let neg_right = &temp_buf[..right_exp.len()];
         let result_len = expansion_sum_stack(left_exp, neg_right, result_buf);
         &result_buf[..result_len]
-    }
-
-    fn signum(&self, buffer: &mut [f64]) -> i32 {
-        let (left_buf, rest) = buffer.split_at_mut(A::STACK_LEN);
-        let (right_buf, _) = rest.split_at_mut(B::STACK_LEN);
-        let left_exp = self.0.eval_exact(left_buf);
-        let right_exp = self.1.eval_exact(right_buf);
-        expansion_diff_signum_direct(left_exp, right_exp)
     }
 }
 
@@ -836,11 +842,15 @@ macro_rules! _apfp_fast_add_fold {
         $crate::_apfp_fast_add_tail!(
             $cb,
             {
-                let (left_value, left_abs) = $left;
-                let (right_value, right_abs) = $right;
+                let (left_value, left_abs, left_exact) = $left;
+                let (right_value, right_abs, right_exact) = $right;
                 let value = left_value + right_value;
-                let abs = left_abs + right_abs;
-                (value, abs)
+                let abs = if left_exact && right_exact {
+                    value.abs()
+                } else {
+                    left_abs + right_abs
+                };
+                (value, abs, false)
             },
             $($rest)*
         )
@@ -849,11 +859,15 @@ macro_rules! _apfp_fast_add_fold {
         $crate::_apfp_fast_add_tail!(
             $cb,
             {
-                let (left_value, left_abs) = $left;
-                let (right_value, right_abs) = $right;
+                let (left_value, left_abs, left_exact) = $left;
+                let (right_value, right_abs, right_exact) = $right;
                 let value = left_value - right_value;
-                let abs = left_abs + right_abs;
-                (value, abs)
+                let abs = if left_exact && right_exact {
+                    value.abs()
+                } else {
+                    left_abs + right_abs
+                };
+                (value, abs, false)
             },
             $($rest)*
         )
@@ -886,11 +900,11 @@ macro_rules! _apfp_fast_mul_fold {
         $crate::_apfp_fast_mul_tail!(
             $cb,
             {
-                let (left_value, _) = $left;
-                let (right_value, _) = $right;
+                let (left_value, left_abs, _) = $left;
+                let (right_value, right_abs, _) = $right;
                 let value = left_value * right_value;
-                let abs = value.abs();
-                (value, abs)
+                let abs = left_abs * right_abs;
+                (value, abs, false)
             },
             $($rest)*
         )
@@ -915,8 +929,8 @@ macro_rules! _apfp_fast_unary_neg {
         $crate::_apfp_fast_call!(
             $cb,
             {
-                let (value, abs) = $expr;
-                (-value, abs)
+                let (value, abs, exact) = $expr;
+                (-value, abs, exact)
             },
             $($rest)*
         )
@@ -930,10 +944,10 @@ macro_rules! _apfp_fast_atom {
         $crate::_apfp_fast_call!(
             $cb,
             {
-                let (value, _) = $crate::_apfp_fast_expr!($($inner)+);
+                let (value, abs, _) = $crate::_apfp_fast_expr!($($inner)+);
                 let value = value * value;
-                let abs = value.abs();
-                (value, abs)
+                let abs = abs * abs;
+                (value, abs, false)
             },
             $($rest)*
         )
@@ -951,7 +965,7 @@ macro_rules! _apfp_fast_atom {
             {
                 let value = ($base.$field $(.$tail)*) as f64;
                 let abs = value.abs();
-                (value, abs)
+                (value, abs, true)
             },
             $($rest)*
         )
@@ -962,7 +976,7 @@ macro_rules! _apfp_fast_atom {
             {
                 let value = ($lit) as f64;
                 let abs = value.abs();
-                (value, abs)
+                (value, abs, true)
             },
             $($rest)*
         )
@@ -976,7 +990,7 @@ macro_rules! _apfp_fast_atom {
             {
                 let value = ($ident) as f64;
                 let abs = value.abs();
-                (value, abs)
+                (value, abs, true)
             },
             $($rest)*
         )
@@ -1392,9 +1406,9 @@ macro_rules! apfp_signum {
         };
         use $crate::analysis::adaptive_signum as _apfp;
         type ExprType = $crate::_apfp_type_expr!($($tokens)+);
-        let (_apfp_value, _apfp_abs) = $crate::_apfp_fast_expr!($($tokens)+);
+        let (_apfp_value, _apfp_abs, _) = $crate::_apfp_fast_expr!($($tokens)+);
         let _apfp_gamma =
-            _apfp::gamma_from_ops(<ExprType as _apfp::OperationCount>::OPERATION_COUNT);
+            _apfp::gamma_from_ops(<ExprType as _apfp::OperationCount>::OPERATION_COUNT + 2);
         let _apfp_err = _apfp_gamma * _apfp_abs;
         if _apfp_value > _apfp_err {
             1
@@ -1409,7 +1423,8 @@ macro_rules! apfp_signum {
             }
             _apfp_slow(|| {
                 let _apfp_dd_value = $crate::_apfp_dd_expr!($($tokens)+);
-                if let Some(sign) = _apfp::dd_signum(_apfp_dd_value) {
+                let _apfp_dd_err = 16.0 * f64::EPSILON * _apfp_err;
+                if let Some(sign) = _apfp::dd_signum_bounded(_apfp_dd_value, _apfp_dd_err) {
                     sign
                 } else {
                     let expr: ExprType = $crate::_apfp_ast_expr!($($tokens)+);
@@ -1536,44 +1551,6 @@ fn expansion_signum(expansion: &[f64]) -> i32 {
         i -= 1;
     }
     0
-}
-
-#[inline(always)]
-fn expansion_diff_signum_direct(lhs: &[f64], rhs: &[f64]) -> i32 {
-    let mut i = lhs.len();
-    let mut j = rhs.len();
-
-    loop {
-        while i > 0 && lhs[i - 1] == 0.0 {
-            i -= 1;
-        }
-        while j > 0 && rhs[j - 1] == 0.0 {
-            j -= 1;
-        }
-
-        if i == 0 && j == 0 {
-            return 0;
-        }
-        if i == 0 {
-            let val = rhs[j - 1];
-            return if val > 0.0 { -1 } else { 1 };
-        }
-        if j == 0 {
-            let val = lhs[i - 1];
-            return if val > 0.0 { 1 } else { -1 };
-        }
-
-        let left = lhs[i - 1];
-        let right = rhs[j - 1];
-        if left > right {
-            return 1;
-        }
-        if left < right {
-            return -1;
-        }
-        i -= 1;
-        j -= 1;
-    }
 }
 
 #[cfg(test)]

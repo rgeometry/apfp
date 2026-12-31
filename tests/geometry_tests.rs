@@ -1533,3 +1533,91 @@ fn int_signum_macro_matches_bigint() {
         sign_to_i32(((&x_big - &y_big) * (&y_big - &z_big) + (&z_big - &x_big) * &x_big).sign());
     assert_eq!(our_sign, expected, "complex expression");
 }
+
+#[test]
+fn sign_is_zero_when_both_sides_are_equal() {
+    let sign = apfp_signum!((1.0 + 0.1) * 3.0 - (1.0 * 3.0 + 0.1 * 3.0));
+    assert_eq!(sign, 0);
+}
+
+#[test]
+fn sign_is_correct_when_double_double_loses_a_small_term() {
+    let sign = apfp_signum!(1e60 + 1e30 + 1.0 - 1e60 - 1e30 - 0.5);
+    assert_eq!(sign, 1);
+}
+
+#[test]
+fn sign_is_correct_when_a_rounded_sum_is_multiplied() {
+    let sign = apfp_signum!((1e16 + 1.0 - 1e16) * 1.0 - 0.5);
+    assert_eq!(sign, 1);
+}
+
+#[test]
+fn sign_is_correct_with_unary_minus() {
+    let x = 3.0_f64;
+    assert_eq!(apfp_signum!(-x + 1.0), -1);
+    assert_eq!(apfp_signum!(-(x - 1.0) * 2.0), -1);
+}
+
+/// Exact fraction with the same value as `x`. Nothing is rounded.
+fn fraction(x: f64) -> BigRational {
+    BigRational::from_float(x).unwrap()
+}
+
+/// Sign of an exact fraction. This is the ground truth: it uses no apfp code.
+fn true_sign(x: BigRational) -> i32 {
+    if x.is_positive() {
+        1
+    } else if x.is_negative() {
+        -1
+    } else {
+        0
+    }
+}
+
+#[test]
+fn sign_matches_exact_fractions_on_1000_random_cases() {
+    // Mixing sizes makes numbers cancel and get rounded away.
+    const NUMBERS: [f64; 12] = [
+        0.1, 0.3, 0.5, 1.0, 3.0, 7.0, 1e-16, 1e16, 1e-30, 1e30, 1e-60, 1e60,
+    ];
+
+    let mut seed = 637_u64;
+    let mut pick = || {
+        seed = seed.wrapping_mul(LCG_A).wrapping_add(LCG_C);
+        let number = NUMBERS[(seed >> 33) as usize % NUMBERS.len()];
+        if seed >> 63 == 0 { number } else { -number }
+    };
+
+    for case in 0..1000 {
+        let (a, b, c, d) = (pick(), pick(), pick(), pick());
+        let (fa, fb, fc, fd) = (&fraction(a), &fraction(b), &fraction(c), &fraction(d));
+        let inputs = format!("case {case}: a={a:e} b={b:e} c={c:e} d={d:e}");
+
+        assert_eq!(
+            apfp_signum!(a * b - c * d),
+            true_sign(fa * fb - fc * fd),
+            "a * b - c * d, {inputs}"
+        );
+        assert_eq!(
+            apfp_signum!((a + b) * c - (a * c + b * c)),
+            0,
+            "(a + b) * c - (a * c + b * c), {inputs}"
+        );
+        assert_eq!(
+            apfp_signum!((a + b - a) * c - d),
+            true_sign((fa + fb - fa) * fc - fd),
+            "(a + b - a) * c - d, {inputs}"
+        );
+        assert_eq!(
+            apfp_signum!(a + b + c - a - b - d),
+            true_sign(fa + fb + fc - fa - fb - fd),
+            "a + b + c - a - b - d, {inputs}"
+        );
+        assert_eq!(
+            apfp_signum!(-d + square(a + b) - square(c)),
+            true_sign((fa + fb) * (fa + fb) - fc * fc - fd),
+            "-d + square(a + b) - square(c), {inputs}"
+        );
+    }
+}

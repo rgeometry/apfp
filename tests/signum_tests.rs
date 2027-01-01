@@ -41,6 +41,17 @@ fn sign_is_correct_when_a_rounded_sum_is_negated() {
     assert_eq!(sign, -1);
 }
 
+/// Squaring doubles the relative error, so squaring twice quadruples it. Every
+/// addition here rounds down to 1, which makes the error as large as possible.
+#[test]
+fn sign_is_correct_when_a_rounded_sum_is_squared_twice() {
+    let u = 0.5 * f64::EPSILON;
+    let b = 0.99 * u;
+    let c = 1.0 + 30.0 * u;
+    let sign = apfp_signum!(square(square(1.0 + b + b + b + b + b + b + b + b)) - c);
+    assert_eq!(sign, 1);
+}
+
 /// The fast stage used to lose the error of the inner differences.
 #[test]
 fn incircle_with_cancelling_inner_terms() {

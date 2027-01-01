@@ -7,7 +7,7 @@
 //! - Rational (exact but slow baseline)
 
 use apfp::analysis::adaptive_signum::{
-    dd_add, dd_from, dd_signum, dd_square, dd_sub, gamma_from_ops,
+    dd_add, dd_error_factor, dd_from, dd_signum, dd_square, dd_sub, fast_error_factor,
 };
 use apfp::geometry::f64::{Coord, cmp_dist};
 use apfp::geometry::i8 as i8_types;
@@ -80,7 +80,7 @@ fn classify_cmp_dist(origin: &Coord, p: &Coord, q: &Coord) -> Stage {
     let qdist = qdx * qdx + qdy * qdy;
     let diff = pdist - qdist;
     let sum = pdist.abs() + qdist.abs();
-    let errbound = gamma_from_ops(11) * sum;
+    let errbound = fast_error_factor(5) * sum;
 
     if diff.abs() > errbound {
         return Stage::Fast;
@@ -95,7 +95,7 @@ fn classify_cmp_dist(origin: &Coord, p: &Coord, q: &Coord) -> Stage {
     let dd_qdist = dd_add(dd_square(dd_qdx), dd_square(dd_qdy));
     let dd_diff = dd_sub(dd_pdist, dd_qdist);
 
-    if dd_signum(dd_diff).is_some() {
+    if dd_signum(dd_diff, dd_error_factor(5) * sum).is_some() {
         Stage::Dd
     } else {
         Stage::Exact

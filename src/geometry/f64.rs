@@ -1,7 +1,8 @@
 //! Geometric predicates for f64 coordinates.
 //!
-//! These predicates use adaptive precision arithmetic to provide exact results
-//! for all inputs, while remaining fast for the common case.
+//! These predicates use adaptive precision arithmetic to provide exact results,
+//! while remaining fast for the common case. Results are only exact if no
+//! intermediate value overflows or underflows, see [`apfp_signum!`].
 
 pub use super::Orientation;
 use crate::apfp_signum;

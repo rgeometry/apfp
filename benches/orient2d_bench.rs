@@ -7,7 +7,9 @@
 //! - apfp on each code path (fast, DD, exact)
 //! - Rational (exact but slow baseline)
 
-use apfp::analysis::adaptive_signum::{dd_from, dd_mul, dd_signum, dd_sub, gamma_from_ops};
+use apfp::analysis::adaptive_signum::{
+    dd_error_factor, dd_from, dd_mul, dd_signum, dd_sub, fast_error_factor,
+};
 use apfp::geometry::f64::{Coord, orient2d};
 use criterion::{BatchSize, Criterion, criterion_group, criterion_main};
 use geometry_predicates::orient2d as gp_orient2d;
@@ -69,7 +71,7 @@ fn classify_orient2d(a: &Coord, b: &Coord, c: &Coord) -> Stage {
     let prod2 = ady * bdx;
     let det = prod1 - prod2;
     let detsum = prod1.abs() + prod2.abs();
-    let errbound = gamma_from_ops(7) * detsum;
+    let errbound = fast_error_factor(4) * detsum;
 
     if det.abs() > errbound {
         return Stage::Fast;
@@ -82,7 +84,7 @@ fn classify_orient2d(a: &Coord, b: &Coord, c: &Coord) -> Stage {
     let dd_bdy = dd_sub(dd_from(b.y), dd_from(c.y));
     let dd_det = dd_sub(dd_mul(dd_adx, dd_bdy), dd_mul(dd_ady, dd_bdx));
 
-    if dd_signum(dd_det).is_some() {
+    if dd_signum(dd_det, dd_error_factor(4) * detsum).is_some() {
         Stage::Dd
     } else {
         Stage::Exact

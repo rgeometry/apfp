@@ -69,6 +69,8 @@ assert_eq!(sign, 0); // 9 + 16 - 25 = 0
 
 The macro supports `+`, `-`, `*`, and `square()` operations on `f64` values.
 
+The sign is exact as long as no intermediate value overflows or underflows.
+
 ## How It Works
 
 The library implements Shewchuk's adaptive precision arithmetic:

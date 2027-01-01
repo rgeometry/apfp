@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Fix `apfp_signum!` returning wrong signs in each of its three stages. This also affected the f64 `incircle` predicate for nearly cocircular points and for coordinates of very different magnitudes:
+  - The fast stage ignored rounding errors in the operands of products and squares
+  - The double-double stage ignored its own rounding errors
+  - The exact stage compared expansions term by term, although equal values can have different expansions
+- Document that `apfp_signum!` and the f64 predicates are only exact without overflow and underflow
+
 ### Changed
 
 - Move the double-double and exact stages of `apfp_signum!` out of the fast path, speeding up f64 predicates ([#28](https://github.com/rgeometry/apfp/pull/28))

@@ -28,6 +28,10 @@ use crate::expansion::{fast_two_sum, two_product, two_sum};
 
 const U: f64 = 0.5 * f64::EPSILON;
 
+const fn max(a: usize, b: usize) -> usize {
+    if a > b { a } else { b }
+}
+
 #[doc(hidden)]
 #[derive(Debug, Clone, Copy)]
 pub struct Scalar(pub f64);
@@ -37,6 +41,46 @@ pub struct Scalar(pub f64);
 pub struct Dd {
     pub hi: f64,
     pub lo: f64,
+}
+
+// Error analysis shared by the fast and double-double stages
+//
+// Both stages compute an approximation `v` of the exact value `x` of every
+// subexpression. Alongside it, the fast stage computes a magnitude `m` with
+// `|v| <= m` and `|v - x| <= n * u * m` to first order, where `n` is
+// `OperationCount::OPERATION_COUNT`:
+//
+// - Leaf: `v` is exact, so `m = |v|` and `n = 0`.
+// - Sum or difference of two leaves: one rounding of `v`, so `m = |v|`, `n = 1`.
+// - Other sums and differences: the operand errors add up and the rounding is at
+//   most `u * (ma + mb)`, so `m = ma + mb` and `n = 1 + max(na, nb)`.
+// - Product: `|va * vb - xa * xb|` is at most `(na + nb) * u * ma * mb`, so
+//   `m = ma * mb` and `n = 1 + na + nb`. Using `|va * vb|` for `m` would be
+//   wrong: cancellation can make `va` tiny, or zero, while its error is not.
+//
+// Second-order terms, and the rounding of `m` and of the bound itself, are
+// covered by one extra unit of `u` as long as `4 * n^2 * u <= 1`, which holds
+// for `n` up to 2^25.
+//
+// None of this holds if an intermediate result overflows or underflows.
+
+/// Factor to multiply the magnitude by to bound the error of the fast stage.
+#[doc(hidden)]
+#[inline(always)]
+pub const fn fast_error_factor(op_count: usize) -> f64 {
+    gamma_from_ops(op_count + 1)
+}
+
+/// Factor to multiply the magnitude by to bound the error of the double-double stage.
+///
+/// To first order, `dd_add` adds an error of at most `3 * u^2 * (|a| + |b|)`, and
+/// none when both operands are plain `f64` values. `dd_mul` adds at most
+/// `8 * u^2 * |a * b|`. Magnitudes and operation counts are those of the fast
+/// stage, with `8 * u^2` taking the place of `u`.
+#[doc(hidden)]
+#[inline(always)]
+pub const fn dd_error_factor(op_count: usize) -> f64 {
+    8.0 * U * fast_error_factor(op_count)
 }
 
 #[doc(hidden)]
@@ -99,10 +143,11 @@ pub fn dd_square(value: Dd) -> Dd {
     dd_mul(value, value)
 }
 
+/// Sign of `value`, or `None` if an error of up to `errbound` could change it.
 #[doc(hidden)]
 #[inline(always)]
-pub fn dd_signum(value: Dd) -> Option<i32> {
-    let bound = value.lo.abs();
+pub fn dd_signum(value: Dd, errbound: f64) -> Option<i32> {
+    let bound = value.lo.abs() + errbound;
     if value.hi > bound {
         Some(1)
     } else if value.hi < -bound {
@@ -226,6 +271,10 @@ pub trait EvalBounded {
     fn eval_bounded(&self) -> (f64, f64);
 }
 
+/// Number of roundings that can accumulate in the value of an expression.
+///
+/// This is the `n` of the error analysis at the top of this module. Terms of a
+/// sum are bounded separately, so a sum counts only its worst operand.
 #[doc(hidden)]
 pub trait OperationCount {
     const OPERATION_COUNT: usize;
@@ -344,7 +393,7 @@ impl<T: EvalBounded> EvalBounded for Square<T> {
 }
 
 impl<T: OperationCount> OperationCount for Square<T> {
-    const OPERATION_COUNT: usize = 1 + T::OPERATION_COUNT;
+    const OPERATION_COUNT: usize = 1 + 2 * T::OPERATION_COUNT;
 }
 
 impl<T: Signum> Signum for Square<T> {
@@ -386,7 +435,7 @@ impl<A: EvalBounded, B: EvalBounded> EvalBounded for Sum<A, B> {
 }
 
 impl<A: OperationCount, B: OperationCount> OperationCount for Sum<A, B> {
-    const OPERATION_COUNT: usize = 1 + A::OPERATION_COUNT + B::OPERATION_COUNT;
+    const OPERATION_COUNT: usize = 1 + max(A::OPERATION_COUNT, B::OPERATION_COUNT);
 }
 
 impl<A: Signum, B: Signum> Signum for Sum<A, B> {
@@ -421,7 +470,7 @@ impl<A: EvalBounded, B: EvalBounded> EvalBounded for Diff<A, B> {
 }
 
 impl<A: OperationCount, B: OperationCount> OperationCount for Diff<A, B> {
-    const OPERATION_COUNT: usize = 1 + A::OPERATION_COUNT + B::OPERATION_COUNT;
+    const OPERATION_COUNT: usize = 1 + max(A::OPERATION_COUNT, B::OPERATION_COUNT);
 }
 
 impl<A: Signum, B: Signum> Signum for Diff<A, B> {
@@ -441,14 +490,6 @@ impl<A: Signum, B: Signum> Signum for Diff<A, B> {
         let neg_right = &temp_buf[..right_exp.len()];
         let result_len = expansion_sum_stack(left_exp, neg_right, result_buf);
         &result_buf[..result_len]
-    }
-
-    fn signum(&self, buffer: &mut [f64]) -> i32 {
-        let (left_buf, rest) = buffer.split_at_mut(A::STACK_LEN);
-        let (right_buf, _) = rest.split_at_mut(B::STACK_LEN);
-        let left_exp = self.0.eval_exact(left_buf);
-        let right_exp = self.1.eval_exact(right_buf);
-        expansion_diff_signum_direct(left_exp, right_exp)
     }
 }
 
@@ -775,6 +816,8 @@ macro_rules! _apfp_type_atom {
     };
 }
 
+// The `_apfp_fast_*` macros expand to a `(value, magnitude, is_leaf)` tuple. See
+// the error analysis at the top of this module.
 #[doc(hidden)]
 #[macro_export]
 macro_rules! _apfp_fast_finish {
@@ -836,11 +879,15 @@ macro_rules! _apfp_fast_add_fold {
         $crate::_apfp_fast_add_tail!(
             $cb,
             {
-                let (left_value, left_abs) = $left;
-                let (right_value, right_abs) = $right;
+                let (left_value, left_abs, left_leaf) = $left;
+                let (right_value, right_abs, right_leaf) = $right;
                 let value = left_value + right_value;
-                let abs = left_abs + right_abs;
-                (value, abs)
+                let abs = if left_leaf && right_leaf {
+                    value.abs()
+                } else {
+                    left_abs + right_abs
+                };
+                (value, abs, false)
             },
             $($rest)*
         )
@@ -849,11 +896,15 @@ macro_rules! _apfp_fast_add_fold {
         $crate::_apfp_fast_add_tail!(
             $cb,
             {
-                let (left_value, left_abs) = $left;
-                let (right_value, right_abs) = $right;
+                let (left_value, left_abs, left_leaf) = $left;
+                let (right_value, right_abs, right_leaf) = $right;
                 let value = left_value - right_value;
-                let abs = left_abs + right_abs;
-                (value, abs)
+                let abs = if left_leaf && right_leaf {
+                    value.abs()
+                } else {
+                    left_abs + right_abs
+                };
+                (value, abs, false)
             },
             $($rest)*
         )
@@ -886,11 +937,9 @@ macro_rules! _apfp_fast_mul_fold {
         $crate::_apfp_fast_mul_tail!(
             $cb,
             {
-                let (left_value, _) = $left;
-                let (right_value, _) = $right;
-                let value = left_value * right_value;
-                let abs = value.abs();
-                (value, abs)
+                let (left_value, left_abs, _) = $left;
+                let (right_value, right_abs, _) = $right;
+                (left_value * right_value, left_abs * right_abs, false)
             },
             $($rest)*
         )
@@ -915,8 +964,8 @@ macro_rules! _apfp_fast_unary_neg {
         $crate::_apfp_fast_call!(
             $cb,
             {
-                let (value, abs) = $expr;
-                (-value, abs)
+                let (value, abs, leaf) = $expr;
+                (-value, abs, leaf)
             },
             $($rest)*
         )
@@ -930,10 +979,8 @@ macro_rules! _apfp_fast_atom {
         $crate::_apfp_fast_call!(
             $cb,
             {
-                let (value, _) = $crate::_apfp_fast_expr!($($inner)+);
-                let value = value * value;
-                let abs = value.abs();
-                (value, abs)
+                let (value, abs, _) = $crate::_apfp_fast_expr!($($inner)+);
+                (value * value, abs * abs, false)
             },
             $($rest)*
         )
@@ -951,7 +998,7 @@ macro_rules! _apfp_fast_atom {
             {
                 let value = ($base.$field $(.$tail)*) as f64;
                 let abs = value.abs();
-                (value, abs)
+                (value, abs, true)
             },
             $($rest)*
         )
@@ -962,7 +1009,7 @@ macro_rules! _apfp_fast_atom {
             {
                 let value = ($lit) as f64;
                 let abs = value.abs();
-                (value, abs)
+                (value, abs, true)
             },
             $($rest)*
         )
@@ -976,7 +1023,7 @@ macro_rules! _apfp_fast_atom {
             {
                 let value = ($ident) as f64;
                 let abs = value.abs();
-                (value, abs)
+                (value, abs, true)
             },
             $($rest)*
         )
@@ -1352,6 +1399,11 @@ macro_rules! _apfp_ast_atom {
 /// - Parentheses for grouping
 /// - Literals, variables, and field access (`point.x`)
 ///
+/// # Overflow and Underflow
+/// The sign is only exact if no intermediate value overflows or underflows.
+/// This includes the rounding errors of products, which are about 2^106 times
+/// smaller than the products themselves. Infinities and NaN are not supported.
+///
 /// # Example
 /// ```rust
 /// use apfp::{apfp_signum, square};
@@ -1392,10 +1444,9 @@ macro_rules! apfp_signum {
         };
         use $crate::analysis::adaptive_signum as _apfp;
         type ExprType = $crate::_apfp_type_expr!($($tokens)+);
-        let (_apfp_value, _apfp_abs) = $crate::_apfp_fast_expr!($($tokens)+);
-        let _apfp_gamma =
-            _apfp::gamma_from_ops(<ExprType as _apfp::OperationCount>::OPERATION_COUNT);
-        let _apfp_err = _apfp_gamma * _apfp_abs;
+        let (_apfp_value, _apfp_abs, _) = $crate::_apfp_fast_expr!($($tokens)+);
+        const _APFP_OPS: usize = <ExprType as _apfp::OperationCount>::OPERATION_COUNT;
+        let _apfp_err = _apfp::fast_error_factor(_APFP_OPS) * _apfp_abs;
         if _apfp_value > _apfp_err {
             1
         } else if _apfp_value < -_apfp_err {
@@ -1404,12 +1455,15 @@ macro_rules! apfp_signum {
             // The exact stage needs a big stack buffer so keep it in its own
             #[cold]
             #[inline(never)]
-            fn _apfp_slow<F: FnOnce() -> i32>(f: F) -> i32 {
-                f()
+            fn _apfp_slow<F: FnOnce(f64) -> i32>(abs: f64, f: F) -> i32 {
+                f(abs)
             }
-            _apfp_slow(|| {
+            // Passing the magnitude by value keeps it in a register. Capturing it
+            // would force a stack frame onto the fast path.
+            _apfp_slow(_apfp_abs, |_apfp_abs| {
+                let _apfp_dd_err = _apfp::dd_error_factor(_APFP_OPS) * _apfp_abs;
                 let _apfp_dd_value = $crate::_apfp_dd_expr!($($tokens)+);
-                if let Some(sign) = _apfp::dd_signum(_apfp_dd_value) {
+                if let Some(sign) = _apfp::dd_signum(_apfp_dd_value, _apfp_dd_err) {
                     sign
                 } else {
                     let expr: ExprType = $crate::_apfp_ast_expr!($($tokens)+);
@@ -1530,50 +1584,15 @@ fn expansion_signum(expansion: &[f64]) -> i32 {
     let mut i = expansion.len();
     while i > 0 {
         let val = expansion[i - 1];
-        if val != 0.0 {
-            return val.signum() as i32;
+        if val > 0.0 {
+            return 1;
+        }
+        if val < 0.0 {
+            return -1;
         }
         i -= 1;
     }
     0
-}
-
-#[inline(always)]
-fn expansion_diff_signum_direct(lhs: &[f64], rhs: &[f64]) -> i32 {
-    let mut i = lhs.len();
-    let mut j = rhs.len();
-
-    loop {
-        while i > 0 && lhs[i - 1] == 0.0 {
-            i -= 1;
-        }
-        while j > 0 && rhs[j - 1] == 0.0 {
-            j -= 1;
-        }
-
-        if i == 0 && j == 0 {
-            return 0;
-        }
-        if i == 0 {
-            let val = rhs[j - 1];
-            return if val > 0.0 { -1 } else { 1 };
-        }
-        if j == 0 {
-            let val = lhs[i - 1];
-            return if val > 0.0 { 1 } else { -1 };
-        }
-
-        let left = lhs[i - 1];
-        let right = rhs[j - 1];
-        if left > right {
-            return 1;
-        }
-        if left < right {
-            return -1;
-        }
-        i -= 1;
-        j -= 1;
-    }
 }
 
 #[cfg(test)]

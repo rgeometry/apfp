@@ -1,6 +1,6 @@
 use apfp::analysis::adaptive_signum::{
-    Dd, Diff, Scalar, Signum, Square, Sum, dd_add, dd_from, dd_mul, dd_signum, dd_square, dd_sub,
-    signum_exact,
+    Dd, Diff, Scalar, Signum, Square, Sum, dd_add, dd_error_factor, dd_from, dd_mul, dd_signum,
+    dd_square, dd_sub, fast_error_factor, signum_exact,
 };
 use apfp::apfp_signum;
 use apfp::geometry::Orientation;
@@ -319,12 +319,6 @@ fn cmp_dist_reference_sign(origin: &Coord, p: &Coord, q: &Coord) -> i32 {
     signum_exact(expr, &mut buffer)
 }
 
-fn gamma_for_ops(op_count: usize) -> f64 {
-    let u = 0.5 * f64::EPSILON;
-    let n = op_count as f64;
-    (n * u) / (1.0 - n * u)
-}
-
 fn lcg_next(state: &mut u64) -> f64 {
     *state = state.wrapping_mul(LCG_A).wrapping_add(LCG_C);
     let val = ((*state >> 32) as f64) / (u32::MAX as f64);
@@ -364,13 +358,13 @@ fn classify_orient2d(a: &Coord, b: &Coord, c: &Coord) -> Option<Stage> {
     let prod2 = ady * bdx;
     let det = prod1 - prod2;
     let detsum = prod1.abs() + prod2.abs();
-    let errbound = gamma_for_ops(7) * detsum;
+    let errbound = fast_error_factor(4) * detsum;
 
     if det.abs() > errbound {
         return Some(Stage::Fast);
     }
     let dd_value = dd_orient2d(ax, ay, bx, by, cx, cy);
-    if dd_signum(dd_value).is_some() {
+    if dd_signum(dd_value, dd_error_factor(4) * detsum).is_some() {
         Some(Stage::Dd)
     } else {
         Some(Stage::Exact)
@@ -406,13 +400,13 @@ fn classify_cmp_dist(origin: &Coord, p: &Coord, q: &Coord) -> Option<Stage> {
     let qdist = qdx * qdx + qdy * qdy;
     let diff = pdist - qdist;
     let sum = pdist.abs() + qdist.abs();
-    let errbound = gamma_for_ops(11) * sum;
+    let errbound = fast_error_factor(5) * sum;
 
     if diff.abs() > errbound {
         return Some(Stage::Fast);
     }
     let dd_value = dd_cmp_dist(ox, oy, px, py, qx, qy);
-    if dd_signum(dd_value).is_some() {
+    if dd_signum(dd_value, dd_error_factor(5) * sum).is_some() {
         Some(Stage::Dd)
     } else {
         Some(Stage::Exact)
@@ -666,13 +660,13 @@ fn classify_orient2d_vec(a: &Coord, v: &Coord, p: &Coord) -> Option<Stage> {
     let prod2 = dy * vx;
     let det = prod1 - prod2;
     let detsum = prod1.abs() + prod2.abs();
-    let errbound = gamma_for_ops(5) * detsum; // 5 ops: 2 subs, 2 muls, 1 sub
+    let errbound = fast_error_factor(3) * detsum;
 
     if det.abs() > errbound {
         return Some(Stage::Fast);
     }
     let dd_value = dd_orient2d_vec(ax, ay, vx, vy, px, py);
-    if dd_signum(dd_value).is_some() {
+    if dd_signum(dd_value, dd_error_factor(3) * detsum).is_some() {
         Some(Stage::Dd)
     } else {
         Some(Stage::Exact)
@@ -865,13 +859,13 @@ fn classify_orient2d_normal(a: &Coord, n: &Coord, p: &Coord) -> Option<Stage> {
     let prod2 = dy * ny;
     let det = prod1 + prod2;
     let detsum = prod1.abs() + prod2.abs();
-    let errbound = gamma_for_ops(5) * detsum; // 5 ops: 2 subs, 2 muls, 1 add
+    let errbound = fast_error_factor(3) * detsum;
 
     if det.abs() > errbound {
         return Some(Stage::Fast);
     }
     let dd_value = dd_orient2d_normal(ax, ay, nx, ny, px, py);
-    if dd_signum(dd_value).is_some() {
+    if dd_signum(dd_value, dd_error_factor(3) * detsum).is_some() {
         Some(Stage::Dd)
     } else {
         Some(Stage::Exact)
